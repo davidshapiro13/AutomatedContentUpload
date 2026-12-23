@@ -1756,6 +1756,31 @@
       "updated_at": "2026-12-18T23:41:00.405029+00:00",
       "video_file": "videos/inbox/Interview on the Common #58.mp4"
     },
+    "videos/inbox/Interview on the Common #59.mp4|2026-12-23T15:30:00-05:00": {
+      "platforms": {
+        "instagram": {
+          "error": null,
+          "external_id": "6b2c31e20b344ae88c7d54a6",
+          "external_url": null,
+          "success": true
+        },
+        "tiktok": {
+          "error": null,
+          "external_id": "6b2c31de0b344ae88c7d5492",
+          "external_url": null,
+          "success": true
+        },
+        "youtube": {
+          "error": null,
+          "external_id": "4hpPM1pXX6Y",
+          "external_url": "https://www.youtube.com/watch?v=4hpPM1pXX6Y",
+          "success": true
+        }
+      },
+      "row_id": "manifest.csv:120",
+      "updated_at": "2026-12-23T20:41:13.781545+00:00",
+      "video_file": "videos/inbox/Interview on the Common #59.mp4"
+    },
     "videos/inbox/Interview on the Common #6.mov|2026-06-07T11:00:00-04:00": {
       "platforms": {
         "instagram": {
