@@ -1819,6 +1819,31 @@
       "updated_at": "2026-06-10T04:19:10.194074+00:00",
       "video_file": "videos/inbox/Interview on the Common #6.mov"
     },
+    "videos/inbox/Interview on the Common #60.mp4|2026-12-30T15:30:00-05:00": {
+      "platforms": {
+        "instagram": {
+          "error": null,
+          "external_id": "6b3585b3d99b00df561aa49b",
+          "external_url": null,
+          "success": true
+        },
+        "tiktok": {
+          "error": "409 Conflict: {\"error\":\"This exact content is already scheduled, publishing, or posted on this account within 24 hours of this post. Space identical posts at least 24 hours apart, or change the text or media.\",\"details\":{\"accountId\":\"6a1b09222b2567671a73a4cc\",\"platform\":\"tiktok\",\"existingPostId\":\"6b357070b4ba37a51730c0a4\"},\"code\":\"duplicate_content\"} | media_url=https://pub-17bd3244bebf4b55af2bbe9d5659f7bc.r2.dev/reels/Interview_on_the_Common_%2360-20261215211748.mp4",
+          "external_id": null,
+          "external_url": null,
+          "success": false
+        },
+        "youtube": {
+          "error": null,
+          "external_id": "NhyZW4l54cw",
+          "external_url": "https://www.youtube.com/watch?v=NhyZW4l54cw",
+          "success": true
+        }
+      },
+      "row_id": "manifest.csv:121",
+      "updated_at": "2026-12-30T22:29:22.355959+00:00",
+      "video_file": "videos/inbox/Interview on the Common #60.mp4"
+    },
     "videos/inbox/Interview on the Common #7.mov|2026-06-08T14:00:00-04:00": {
       "platforms": {
         "instagram": {
