@@ -363,6 +363,34 @@
       "updated_at": "2026-12-24T20:15:43.050359+00:00",
       "video_file": "videos/inbox/500 Subscribers (2026).mp4"
     },
+    "videos/inbox/7c61b1b3-5c57-43f1-8d70-3b41ff820850-Interview Celebration.mp4|2026-12-31T17:30:00+00:00": {
+      "platforms": {
+        "instagram": {
+          "error": null,
+          "external_id": "6b3693e849a9bc80e9865c2d",
+          "external_url": "https://www.instagram.com/reel/DhnyejCtr0y/",
+          "pending": false,
+          "success": true
+        },
+        "tiktok": {
+          "error": null,
+          "external_id": "6b3693227032ad416c49512e",
+          "external_url": "",
+          "pending": false,
+          "success": true
+        },
+        "youtube": {
+          "error": null,
+          "external_id": "_pnXo4ascow",
+          "external_url": "https://www.youtube.com/watch?v=_pnXo4ascow",
+          "pending": false,
+          "success": true
+        }
+      },
+      "row_id": "manifest.csv:123",
+      "updated_at": "2026-12-31T17:44:11.345037+00:00",
+      "video_file": "videos/inbox/7c61b1b3-5c57-43f1-8d70-3b41ff820850-Interview Celebration.mp4"
+    },
     "videos/inbox/Central Asia Trailer.mp4|2026-09-30T16:00:00-04:00": {
       "platforms": {
         "instagram": {
