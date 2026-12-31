@@ -1,0 +1,43 @@
+name: Diagnose Instagram post status (read only)
+on:
+  push:
+    branches:
+      - diagnostics/zernio-status-2026-12-30
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    environment: YOUTUBE_ACCESS_TOKEN
+    steps:
+      - name: Inspect existing Zernio post without publishing
+        env:
+          ZERNIO_API_KEY: ${{ secrets.ZERNIO_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          key = os.environ.get("ZERNIO_API_KEY")
+          if not key:
+              raise SystemExit("Zernio API key unavailable")
+          post_id = "6b3585b3d99b00df561aa49b"
+          req = urllib.request.Request("https://zernio.com/api/v1/posts/" + post_id, headers={"Authorization": "Bearer " + key, "Accept": "application/json"})
+          try:
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  data = json.load(response)
+          except urllib.error.HTTPError as e:
+              raise SystemExit("Zernio lookup returned HTTP " + str(e.code))
+          post = data.get("post", data)
+          print("Post status:", post.get("status"))
+          for target in post.get("platforms", []):
+              if target.get("platform") == "instagram":
+                  print("Instagram status:", target.get("status"))
+                  print("Error category:", target.get("errorCategory"))
+                  print("Error source:", target.get("errorSource"))
+                  err = target.get("platformError") or {}
+                  if isinstance(err, dict):
+                      print("Platform error code:", err.get("code"))
+                      print("Platform error subcode:", err.get("subcode"))
+                  url = target.get("platformPostUrl")
+                  if isinstance(url, str) and url.startswith("https://www.instagram.com/"):
+                      print("Published link:", url.split("?")[0])
+          PY
