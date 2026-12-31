@@ -41,4 +41,5 @@ class PostResult:
     external_url: Optional[str] = None
     error: Optional[str] = None
     pending: bool = False
+    scheduled: bool = False
 

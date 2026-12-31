@@ -211,7 +211,7 @@ class ZernioAdapter:
             return PostResult(False, platform, external_id=post_id, pending=True,
                               error=self._safe_error(exc, api_key))
 
-    def post(self, row: ManifestRow, ctx: AdapterContext, platform: str) -> PostResult:
+    def post(self, row: ManifestRow, ctx: AdapterContext, platform: str, *, schedule: bool = False) -> PostResult:
         if ctx.dry_run:
             return PostResult(True, platform, external_id=self._stub_external_id(platform))
 
@@ -236,6 +236,11 @@ class ZernioAdapter:
             # The pipeline has already checked that the manifest row is due.
             "publishNow": True,
         }
+        # Schedule only when explicitly enabled and the requested timestamp still lies in the future.
+        if schedule and row.scheduled_at > datetime.now(timezone.utc):
+            payload.pop("publishNow")
+            payload["scheduledFor"] = row.scheduled_at.astimezone(timezone.utc).isoformat()
+            payload["timezone"] = "UTC"
         if platform == "tiktok":
             payload["tiktokSettings"] = {
                 "privacy_level": os.getenv("TIKTOK_PRIVACY_LEVEL", "SELF_ONLY").strip(),
@@ -265,7 +270,10 @@ class ZernioAdapter:
             return PostResult(False, platform, pending=True, error="No Zernio post ID returned; check dashboard before retrying")
         post_id = str(post_id)
         # Return pending immediately so the caller can persist the post ID before polling.
-        return self._publication_result(post, platform, post_id, api_key)
+        result = self._publication_result(post, platform, post_id, api_key)
+        if "scheduledFor" in payload and result.pending:
+            result.scheduled = True
+        return result
 
 
 class FacebookDirectAdapter:
@@ -487,7 +495,7 @@ class YouTubeDirectAdapter:
         return f"youtube_{ts}"
 
     @staticmethod
-    def _http_json(method: str, url: str, *, headers: dict, payload: bytes) -> dict:
+    def _http_json(method: str, url: str, *, headers: dict, payload: bytes | None = None) -> dict:
         req = Request(url=url, data=payload, headers=headers, method=method)
         try:
             with urlopen(req, timeout=300) as resp:
@@ -688,7 +696,28 @@ class YouTubeDirectAdapter:
         source_name = source_path.name or row.video_file.name or "video.mp4"
         return self._download_media(media_url), source_name, self._media_content_type(source_name)
 
-    def post(self, row: ManifestRow, ctx: AdapterContext) -> PostResult:
+    def check_publication(self, platform: str, video_id: str) -> PostResult:
+        try:
+            token = self._access_token()
+            if not token:
+                raise RuntimeError("Missing YouTube access token")
+            data = self._http_json("GET", "https://www.googleapis.com/youtube/v3/videos?" +
+                                   urlencode({"part": "status", "id": video_id}),
+                                   headers={"Authorization": f"Bearer {token}"})
+            items = data.get("items", [])
+            status = items[0].get("status", {}) if items else {}
+            state = status.get("uploadStatus")
+            if state in {"failed", "rejected", "deleted"}:
+                return PostResult(False, platform, external_id=video_id, error=f"YouTube upload {state}")
+            if state == "processed" and status.get("privacyStatus") == "public":
+                return PostResult(True, platform, external_id=video_id,
+                                  external_url=f"https://www.youtube.com/watch?v={video_id}")
+        except Exception:
+            pass  # An unavailable read is not a reason to upload again.
+        return PostResult(False, platform, external_id=video_id, pending=True,
+                          error="Awaiting verified YouTube publication")
+
+    def post(self, row: ManifestRow, ctx: AdapterContext, *, schedule: bool = False) -> PostResult:
         if ctx.dry_run:
             return PostResult(True, "youtube", external_id=self._stub_external_id())
 
@@ -720,6 +749,10 @@ class YouTubeDirectAdapter:
             },
         }
 
+        scheduled = schedule and row.youtube_privacy == "public" and row.scheduled_at > datetime.now(timezone.utc)
+        if scheduled:
+            metadata["status"] = {"privacyStatus": "private",
+                                  "publishAt": row.scheduled_at.astimezone(timezone.utc).isoformat()}
         body, boundary = self._build_multipart_body(metadata, media_bytes, media_content_type)
         headers = {
             "Authorization": f"Bearer {access_token}",
@@ -732,8 +765,11 @@ class YouTubeDirectAdapter:
             data = self._http_json("POST", url, headers=headers, payload=body)
             vid = data.get("id")
             if not vid:
-                return PostResult(False, "youtube", error=f"Unexpected YouTube response: {data}")
+                return PostResult(False, "youtube", pending=True, error="YouTube returned no video ID; verify before retrying")
+            if scheduled:
+                return PostResult(False, "youtube", external_id=str(vid), pending=True, scheduled=True,
+                                  error="YouTube accepted advance scheduling")
             return PostResult(True, "youtube", external_id=str(vid), external_url=f"https://www.youtube.com/watch?v={vid}")
-        except Exception as exc:  # noqa: BLE001
-            return PostResult(False, "youtube", error=str(exc))
+        except Exception:  # A request may have succeeded despite a transport failure.
+            return PostResult(False, "youtube", pending=True, error="YouTube upload outcome unknown; verify before retrying")
 

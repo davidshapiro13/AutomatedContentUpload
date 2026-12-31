@@ -4,14 +4,14 @@ import os
 import subprocess
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from src.reels_publisher.adapters import AdapterContext, ZernioAdapter, ZernioHTTPError
+from src.reels_publisher.adapters import AdapterContext, ZernioAdapter, ZernioHTTPError, YouTubeDirectAdapter
 from src.reels_publisher.instagram_media import prepare_instagram_media, compress_video, _source_key
 from src.reels_publisher.models import ManifestRow, PostResult
-from src.reels_publisher.pipeline import process_due_posts
+from src.reels_publisher.pipeline import process_due_posts, _can_schedule_ahead
 from src.reels_publisher.state import load_state, record_result, pending_result, save_state
 
 
@@ -146,6 +146,68 @@ class StatusTests(unittest.TestCase):
                 self.assertEqual(result["success"],1)
                 self.assertIn("posted",manifest.read_text())
                 self.assertIsNone(pending_result(load_state(state_file),row(),"instagram"))
+
+class AdvanceSchedulingTests(unittest.TestCase):
+    def test_explicit_opt_in_only(self):
+        now = datetime.now(timezone.utc)
+        future = now + timedelta(hours=1)
+        self.assertFalse(_can_schedule_ahead(row(scheduled_at=future), now))
+        self.assertTrue(_can_schedule_ahead(row(scheduled_at=future, notes="native-schedule-v1"), now))
+        self.assertFalse(_can_schedule_ahead(row(scheduled_at=now, notes="native-schedule-v1"), now))
+
+    @patch.dict(os.environ, {"ZERNIO_API_KEY": "test-key"})
+    def test_future_zernio_uses_scheduledFor_and_not_publishNow(self):
+        future = datetime.now(timezone.utc) + timedelta(hours=1)
+        adapter = ZernioAdapter()
+        with patch.object(adapter, "_resolve_destination", return_value=("p", "a")), \
+             patch("src.reels_publisher.adapters.prepare_instagram_media", return_value="https://media.example/c.mp4"), \
+             patch.object(adapter, "_http_json", return_value={"post": {"_id":"sched","status":"scheduled"}}) as api:
+            result = adapter.post(row(scheduled_at=future), AdapterContext(False, Path(".")), "instagram", schedule=True)
+            payload = api.call_args.kwargs["payload"]
+            self.assertNotIn("publishNow", payload)
+            self.assertEqual(payload["scheduledFor"], future.isoformat())
+            self.assertTrue(result.pending)
+            self.assertTrue(result.scheduled)
+            self.assertFalse(result.success)
+
+    def test_youtube_public_video_is_uploaded_private_with_publishAt(self):
+        future = datetime.now(timezone.utc) + timedelta(hours=1)
+        adapter = YouTubeDirectAdapter()
+        with patch.object(adapter, "_access_token", return_value="test"), \
+             patch.object(adapter, "_media_bytes", return_value=(b"test","clip.mp4","video/mp4")), \
+             patch.object(adapter, "_build_multipart_body", return_value=(b"body","boundary")) as body, \
+             patch.object(adapter, "_http_json", return_value={"id":"video123"}):
+            result = adapter.post(row(scheduled_at=future), AdapterContext(False, Path(".")), schedule=True)
+            self.assertEqual(body.call_args.args[0]["status"], {"privacyStatus":"private","publishAt":future.isoformat()})
+            self.assertTrue(result.pending)
+            self.assertTrue(result.scheduled)
+            self.assertFalse(result.success)
+        with patch.object(adapter,"_access_token",return_value="test"), \
+             patch.object(adapter,"_http_json",return_value={"items":[{"status":{"privacyStatus":"public","uploadStatus":"processed"}}]}):
+            self.assertTrue(adapter.check_publication("youtube","video123").success)
+
+    @patch.dict(os.environ, {"ZERNIO_API_KEY": "test-key"})
+    def test_pipeline_does_not_recreate_future_scheduled_post(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest, state_file = root/"manifest.csv", root/"state.json"
+            future = datetime.now(timezone.utc) + timedelta(hours=1)
+            fields = ["video_file","caption","hashtags","post_to_tiktok","post_to_instagram","post_to_youtube",
+                      "scheduled_at","status","notes","zernio_media_url"]
+            with manifest.open("w", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=fields); w.writeheader()
+                w.writerow(dict(video_file="videos/clip.mp4",caption="Caption",hashtags="#test",
+                    post_to_tiktok="false",post_to_instagram="true",post_to_youtube="false",
+                    scheduled_at=future.isoformat(),status="ready",notes="native-schedule-v1",zernio_media_url=row().zernio_media_url))
+            with patch("src.reels_publisher.pipeline.ZernioAdapter.post",
+                       return_value=PostResult(False,"instagram",external_id="sched",pending=True,scheduled=True)) as post, \
+                 patch("src.reels_publisher.pipeline.ZernioAdapter.check_publication") as check:
+                process_due_posts(manifest,state_file,root,False)
+                process_due_posts(manifest,state_file,root,False)
+                post.assert_called_once()
+                check.assert_not_called()
+                self.assertTrue(post.call_args.kwargs["schedule"])
+                self.assertIn("ready",manifest.read_text())
 
 if __name__ == "__main__":
     unittest.main()

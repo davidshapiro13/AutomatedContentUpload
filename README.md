@@ -144,3 +144,17 @@ Notes:
 - YouTube publishes directly to the YouTube API.
 - None of these are required for `--dry-run`.
 
+
+## Advance scheduling (opt-in)
+
+A ready manifest row with the exact notes value `native-schedule-v1` is eligible
+for advance submission to Zernio and (public videos only) YouTube. The publisher
+preserves Instagram compression and stores the IDs as pending/scheduled, not
+as published. Later runs verify the existing IDs once the requested time passes.
+Existing rows without the marker retain due-only behavior. Do not enable the
+marker for editable rows until the intake service locks edits or implements
+platform cancellation/rescheduling. In particular, changing the CSV timestamp
+alone cannot cancel a platform's existing scheduled post.
+
+A manifest push invokes the publisher, and the offset 15-minute cron remains
+a backup. GitHub execution and platform processing can still be delayed.

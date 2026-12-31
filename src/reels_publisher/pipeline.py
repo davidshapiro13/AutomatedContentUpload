@@ -3,7 +3,7 @@ from __future__ import annotations
 import csv
 import os
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Dict, List
 
@@ -15,6 +15,11 @@ from .state import already_posted, load_state, pending_result, previous_failure,
 
 def _is_due(row: ManifestRow, now: datetime) -> bool:
     return row.scheduled_at <= now
+
+
+def _can_schedule_ahead(row: ManifestRow, now: datetime) -> bool:
+    # Explicit opt-in; legacy editable rows must remain due-only.
+    return row.notes == "native-schedule-v1" and row.scheduled_at > now + timedelta(minutes=2)
 
 
 def _selected_platforms(row: ManifestRow) -> List[str]:
@@ -81,7 +86,7 @@ def _preflight_errors(rows: List[ManifestRow], state: Dict, row_number: int | No
             continue
         if row.status != "ready":
             continue
-        if not _is_due(row, now):
+        if not _is_due(row, now) and not _can_schedule_ahead(row, now):
             continue
         for platform in _selected_platforms(row):
             if already_posted(state, row, platform):
@@ -168,40 +173,48 @@ def process_due_posts(
         if row.status != "ready":
             skipped += 1
             continue
-        if not _is_due(row, now):
+        due = _is_due(row, now)
+        ahead = _can_schedule_ahead(row, now)
+        if not due and not ahead:
             skipped += 1
             continue
 
         platforms = _selected_platforms(row)
         for platform in platforms:
+            # Unlisted/private YouTube requests use the original due-only behavior.
+            if not due and platform == "youtube" and row.youtube_privacy != "public":
+                skipped += 1
+                continue
             if already_posted(state, row, platform):
                 skipped += 1
                 continue
             existing = pending_result(state, row, platform)
             if existing:
                 # A prior POST may have succeeded. Only query the existing post, never create another.
-                if dry_run or not existing.get("external_id"):
+                if not due or dry_run or not existing.get("external_id"):
                     skipped += 1
                     blocked += 1
                     continue
-                result = zernio_adapter.check_publication(platform, existing["external_id"])
+                adapter = youtube_adapter if platform == "youtube" else zernio_adapter
+                result = adapter.check_publication(platform, existing["external_id"])
             elif previous_failure(state, row, platform) and not retry_failed:
                 skipped += 1
                 blocked += 1
                 continue
             elif platform == "youtube":
-                result = youtube_adapter.post(row, ctx)
+                result = youtube_adapter.post(row, ctx, schedule=ahead)
             else:
-                result = zernio_adapter.post(row, ctx, platform)
+                result = zernio_adapter.post(row, ctx, platform, schedule=ahead)
             record_result(state, row, result)
             if not dry_run:
                 save_state(state_path, state)
             # Poll a newly submitted or previously pending Zernio post, but keep
             # the row ready if still processing. Later runs resume its saved ID.
-            if not dry_run and result.pending and result.external_id:
+            if due and not dry_run and result.pending and result.external_id:
                 for _ in range(12):
                     time.sleep(10)
-                    result = zernio_adapter.check_publication(platform, result.external_id)
+                    adapter = youtube_adapter if platform == "youtube" else zernio_adapter
+                    result = adapter.check_publication(platform, result.external_id)
                     record_result(state, row, result)
                     save_state(state_path, state)
                     if not result.pending:

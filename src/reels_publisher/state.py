@@ -62,5 +62,6 @@ def record_result(state: Dict, row: ManifestRow, result: PostResult) -> None:
         "external_url": result.external_url,
         "error": result.error,
         "pending": result.pending,
+        "scheduled": result.scheduled,
     }
 
