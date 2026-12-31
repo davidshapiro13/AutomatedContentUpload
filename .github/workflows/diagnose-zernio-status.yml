@@ -75,7 +75,12 @@ jobs:
           if not os.getenv("MEDIA_S3_BUCKET"):
               raise SystemExit("Existing media bucket unavailable")
           print("Downloading original video copy", flush=True)
-          urllib.request.urlretrieve(source, "/tmp/reel60-original.mp4")
+          bucket = os.environ["MEDIA_S3_BUCKET"]
+          region = os.getenv("MEDIA_S3_REGION") or "us-east-1"
+          endpoint = os.getenv("MEDIA_S3_ENDPOINT_URL") or None
+          s3 = boto3.client("s3", region_name=region, endpoint_url=endpoint)
+          source_key = urllib.parse.unquote(urllib.parse.urlsplit(source).path.lstrip("/"))
+          s3.download_file(bucket, source_key, "/tmp/reel60-original.mp4")
           duration = float(subprocess.check_output(["ffprobe","-v","error","-show_entries","format=duration","-of","default=nw=1:nk=1","/tmp/reel60-original.mp4"],text=True).strip())
           out = pathlib.Path("/tmp/reel60-instagram.mp4")
           for target_mb, crf in [(240,21),(180,24)]:
@@ -98,9 +103,14 @@ jobs:
               extra["ACL"] = os.environ["MEDIA_S3_ACL"]
           s3.upload_file(str(out), bucket, object_key, ExtraArgs=extra)
           media_url = base.rstrip("/") + "/" + urllib.parse.quote(object_key, safe="/")
-          with urllib.request.urlopen(urllib.request.Request(media_url, method="HEAD"), timeout=30) as resp:
-              if int(resp.headers.get("Content-Length", 0)) != out.stat().st_size:
-                  raise SystemExit("Public video size did not match compressed copy")
+          if s3.head_object(Bucket=bucket, Key=object_key)["ContentLength"] != out.stat().st_size:
+              raise SystemExit("Stored video size did not match compressed copy")
+          try:
+              with urllib.request.urlopen(urllib.request.Request(media_url, method="HEAD"), timeout=30) as resp:
+                  if int(resp.headers.get("Content-Length", 0)) != out.stat().st_size:
+                      raise ValueError("Public video size mismatch")
+          except (urllib.error.URLError, ValueError):
+              media_url = s3.generate_presigned_url("get_object", Params={"Bucket":bucket,"Key":object_key}, ExpiresIn=3600)
           print("Compressed copy uploaded and verified.", flush=True)
           payload = {"content":caption,"platforms":[{"platform":"instagram","accountId":account}],"mediaItems":[{"type":"video","url":media_url}],"publishNow":True}
           if profile:
