@@ -15,7 +15,8 @@ This v1 is production-structured and uses direct platform adapters where needed.
 - Due-post processing
 - Retry failed posts
 - Status reports
-- Dry-run mode
+- Dry-run mode (does not write manifest or state)
+- Automatic Instagram-only compression and verified Zernio publication
 
 ## Project Layout
 
@@ -90,6 +91,26 @@ Optional columns:
 Backward compatibility:
 - If `zernio_media_url` is missing, parser will fall back to `tiktok_video_url` or `instagram_video_url` if present.
 
+## Instagram and TikTok Publishing Safety
+
+Instagram Reels submitted to Zernio must be below its 300 MB limit. The
+publisher uses a conservative 290 MB threshold. If needed, it downloads the
+original from the configured storage, creates a separate H.264/AAC MP4 copy
+(up to 1080 × 1920, preserving aspect ratio), verifies its size, and uploads
+that copy. The source and the other platforms' media remain unchanged.
+GitHub Actions installs FFmpeg automatically; local runs need `ffmpeg` and
+`ffprobe` on PATH. Oversized remote files need configured S3/R2 credentials
+and `MEDIA_S3_PUBLIC_BASE_URL` matching the uploader's URL base.
+
+Due Zernio posts use immediate publishing. A returned post ID is not proof
+of publication: the pipeline records it as pending, checks the platform
+status for up to roughly two minutes, and resumes checking the existing ID
+on future runs. Only confirmed publication marks Instagram or TikTok
+successful. Failures retain the reported error. A pending attempt without
+an ID (e.g. an ambiguous timeout) is intentionally blocked from automatic
+resubmission, including with `--retry-failed`; inspect Zernio before
+manually resolving its state. Previous successful records are not replayed.
+
 ## Environment Variables
 
 - `ZERNIO_API_KEY`
@@ -122,3 +143,4 @@ Notes:
 - Facebook publishing is disabled.
 - YouTube publishes directly to the YouTube API.
 - None of these are required for `--dry-run`.
+

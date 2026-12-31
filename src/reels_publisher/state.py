@@ -44,8 +44,12 @@ def previous_failure(state: Dict, row: ManifestRow, platform: str) -> bool:
     key = row_key(row)
     entry = state["posts"].get(key, {})
     platform_data = entry.get("platforms", {}).get(platform, {})
-    return "success" in platform_data and not bool(platform_data.get("success"))
+    return "success" in platform_data and not bool(platform_data.get("success")) and not platform_data.get("pending")
 
+
+def pending_result(state: Dict, row: ManifestRow, platform: str) -> dict | None:
+    result = state["posts"].get(row_key(row), {}).get("platforms", {}).get(platform, {})
+    return result if result.get("pending") else None
 
 def record_result(state: Dict, row: ManifestRow, result: PostResult) -> None:
     key = row_key(row)
@@ -57,4 +61,6 @@ def record_result(state: Dict, row: ManifestRow, result: PostResult) -> None:
         "external_id": result.external_id,
         "external_url": result.external_url,
         "error": result.error,
+        "pending": result.pending,
     }
+

@@ -40,3 +40,5 @@ class PostResult:
     external_id: Optional[str] = None
     external_url: Optional[str] = None
     error: Optional[str] = None
+    pending: bool = False
+

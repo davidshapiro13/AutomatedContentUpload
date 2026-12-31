@@ -13,6 +13,8 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from .models import ManifestRow, PostResult
+from .instagram_media import prepare_instagram_media
+import re
 
 
 @dataclass
@@ -20,6 +22,12 @@ class AdapterContext:
     dry_run: bool
     repo_root: Path
     media_url_cache: dict[str, str] = field(default_factory=dict)
+
+
+class ZernioHTTPError(RuntimeError):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
 
 
 class ZernioAdapter:
@@ -44,7 +52,7 @@ class ZernioAdapter:
             return json.loads(raw) if raw else {}
         except HTTPError as exc:
             details = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"{exc.code} {exc.reason}: {details}") from exc
+            raise ZernioHTTPError(exc.code, f"{exc.code} {exc.reason}: {details}") from exc
         except URLError as exc:
             raise RuntimeError(f"Network error: {exc.reason}") from exc
 
@@ -171,6 +179,38 @@ class ZernioAdapter:
         ctx.media_url_cache[row.row_id] = media_url
         return media_url
 
+    @staticmethod
+    def _safe_error(message: object, api_key: str) -> str:
+        # Never persist credentials or presigned storage URLs in the public state file.
+        text = str(message)
+        if api_key:
+            text = text.replace(api_key, "[redacted]")
+        return re.sub(r"https?://[^\s\"']+", "[URL redacted]", text)[:1000]
+
+    def _publication_result(self, post: dict, platform: str, post_id: str, api_key: str) -> PostResult:
+        target = next((p for p in post.get("platforms", []) if p.get("platform") == platform), {})
+        status = str(target.get("status", "")).lower()
+        overall = str(post.get("status", "")).lower()
+        if status == "published":
+            return PostResult(True, platform, external_id=post_id, external_url=target.get("platformPostUrl"))
+        if status in {"failed", "cancelled", "canceled"} or overall in {"failed", "cancelled", "canceled"}:
+            error = target.get("errorMessage") or target.get("platformError") or f"Zernio status: {status or overall}"
+            return PostResult(False, platform, external_id=post_id, error=self._safe_error(error, api_key))
+        return PostResult(False, platform, external_id=post_id, pending=True,
+                          error=f"Awaiting publication (Zernio: {status or overall or 'unknown'})")
+
+    def check_publication(self, platform: str, post_id: str) -> PostResult:
+        api_key = os.getenv("ZERNIO_API_KEY", "").strip()
+        if not api_key:
+            return PostResult(False, platform, external_id=post_id, pending=True, error="Missing ZERNIO_API_KEY")
+        try:
+            data = self._http_json("GET", f"https://zernio.com/api/v1/posts/{quote(post_id, safe='')}",
+                                   headers={"Authorization": f"Bearer {api_key}"})
+            return self._publication_result(data.get("post", data), platform, post_id, api_key)
+        except Exception as exc:
+            return PostResult(False, platform, external_id=post_id, pending=True,
+                              error=self._safe_error(exc, api_key))
+
     def post(self, row: ManifestRow, ctx: AdapterContext, platform: str) -> PostResult:
         if ctx.dry_run:
             return PostResult(True, platform, external_id=self._stub_external_id(platform))
@@ -180,19 +220,21 @@ class ZernioAdapter:
             return PostResult(False, platform, error="Missing ZERNIO_API_KEY")
         try:
             profile_id, account_id = self._resolve_destination(row, platform, api_key)
-        except Exception as exc:  # noqa: BLE001
-            return PostResult(False, platform, error=str(exc))
-        try:
-            media_url = row.zernio_media_url or self._upload_media_for_row(row, ctx)
-        except Exception as exc:  # noqa: BLE001
-            return PostResult(False, platform, error=str(exc))
+            prepared = None
+            if platform == "instagram":
+                prepared = prepare_instagram_media(row.zernio_media_url, ctx.repo_root / row.video_file,
+                                                   f"{row.video_file}|{row.scheduled_at.isoformat()}")
+            media_url = prepared or row.zernio_media_url or self._upload_media_for_row(row, ctx)
+        except Exception as exc:
+            return PostResult(False, platform, error=self._safe_error(exc, api_key))
 
         payload = {
             "profileId": profile_id,
             "content": self._platform_caption(row, platform),
             "platforms": [{"platform": platform, "accountId": account_id}],
             "mediaItems": [{"type": "video", "url": media_url}],
-            "scheduledFor": row.scheduled_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+            # The pipeline has already checked that the manifest row is due.
+            "publishNow": True,
         }
         if platform == "tiktok":
             payload["tiktokSettings"] = {
@@ -209,18 +251,21 @@ class ZernioAdapter:
             payload["description"] = row.youtube_description
 
         try:
-            data = self._http_json(
-                "POST",
-                "https://zernio.com/api/v1/posts",
-                headers={"Authorization": f"Bearer {api_key}"},
-                payload=payload,
-            )
-            post_id = data.get("post", {}).get("_id") or data.get("id")
-            if not post_id:
-                return PostResult(False, platform, error=f"Unexpected Zernio response: {data}")
-            return PostResult(True, platform, external_id=str(post_id))
-        except Exception as exc:  # noqa: BLE001
-            return PostResult(False, platform, error=f"{exc} | media_url={media_url}")
+            data = self._http_json("POST", "https://zernio.com/api/v1/posts",
+                                   headers={"Authorization": f"Bearer {api_key}"}, payload=payload)
+        except ZernioHTTPError as exc:
+            # Ambiguous writes must not be retried automatically, even with --retry-failed.
+            pending = exc.status >= 500 or exc.status in {408, 429}
+            return PostResult(False, platform, pending=pending, error=self._safe_error(exc, api_key))
+        except Exception as exc:
+            return PostResult(False, platform, pending=True, error=self._safe_error(exc, api_key))
+        post = data.get("post", data)
+        post_id = post.get("_id") or post.get("id") or data.get("id")
+        if not post_id:
+            return PostResult(False, platform, pending=True, error="No Zernio post ID returned; check dashboard before retrying")
+        post_id = str(post_id)
+        # Return pending immediately so the caller can persist the post ID before polling.
+        return self._publication_result(post, platform, post_id, api_key)
 
 
 class FacebookDirectAdapter:
@@ -691,3 +736,4 @@ class YouTubeDirectAdapter:
             return PostResult(True, "youtube", external_id=str(vid), external_url=f"https://www.youtube.com/watch?v={vid}")
         except Exception as exc:  # noqa: BLE001
             return PostResult(False, "youtube", error=str(exc))
+

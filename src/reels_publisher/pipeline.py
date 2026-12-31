@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List
@@ -9,7 +10,7 @@ from typing import Dict, List
 from .adapters import AdapterContext, YouTubeDirectAdapter, ZernioAdapter
 from .manifest import load_manifest, validate_manifest
 from .models import ManifestRow
-from .state import already_posted, load_state, previous_failure, record_result, save_state
+from .state import already_posted, load_state, pending_result, previous_failure, record_result, save_state
 
 
 def _is_due(row: ManifestRow, now: datetime) -> bool:
@@ -155,6 +156,7 @@ def process_due_posts(
     success = 0
     failed = 0
     partial = 0
+    pending = 0
     skipped = 0
     blocked = 0
     manifest_updates: Dict[str, Dict[str, str]] = {}
@@ -175,18 +177,40 @@ def process_due_posts(
             if already_posted(state, row, platform):
                 skipped += 1
                 continue
-            if previous_failure(state, row, platform) and not retry_failed:
+            existing = pending_result(state, row, platform)
+            if existing:
+                # A prior POST may have succeeded. Only query the existing post, never create another.
+                if dry_run or not existing.get("external_id"):
+                    skipped += 1
+                    blocked += 1
+                    continue
+                result = zernio_adapter.check_publication(platform, existing["external_id"])
+            elif previous_failure(state, row, platform) and not retry_failed:
                 skipped += 1
                 blocked += 1
                 continue
-            if platform == "youtube":
+            elif platform == "youtube":
                 result = youtube_adapter.post(row, ctx)
             else:
                 result = zernio_adapter.post(row, ctx, platform)
             record_result(state, row, result)
+            if not dry_run:
+                save_state(state_path, state)
+            # Poll a newly submitted or previously pending Zernio post, but keep
+            # the row ready if still processing. Later runs resume its saved ID.
+            if not dry_run and result.pending and result.external_id:
+                for _ in range(12):
+                    time.sleep(10)
+                    result = zernio_adapter.check_publication(platform, result.external_id)
+                    record_result(state, row, result)
+                    save_state(state_path, state)
+                    if not result.pending:
+                        break
             processed += 1
             if result.success:
                 success += 1
+            elif result.pending:
+                pending += 1
             else:
                 failed += 1
 
@@ -206,14 +230,16 @@ def process_due_posts(
                 update["video_file"] = str(archived_path)
         manifest_updates[row.row_id] = update
 
-    save_state(state_path, state)
-    _apply_manifest_updates(manifest_path, manifest_updates)
+    if not dry_run:
+        save_state(state_path, state)
+        _apply_manifest_updates(manifest_path, manifest_updates)
     return {
         "ok": True,
         "processed": processed,
         "success": success,
         "failed": failed,
         "partial": partial,
+        "pending": pending,
         "skipped": skipped,
         "blocked_previous_failures": blocked,
     }
@@ -224,7 +250,7 @@ def retry_failures(state_path: Path) -> Dict:
     failures: List[Dict] = []
     for key, entry in state.get("posts", {}).items():
         for platform, result in entry.get("platforms", {}).items():
-            if not result.get("success"):
+            if not result.get("success") and not result.get("pending"):
                 failures.append({"key": key, "platform": platform, "error": result.get("error")})
     return {"ok": True, "failures": failures, "count": len(failures)}
 
@@ -234,11 +260,15 @@ def summarize_state(state_path: Path) -> Dict:
     total = 0
     success = 0
     failed = 0
+    pending = 0
     for entry in state.get("posts", {}).values():
         for result in entry.get("platforms", {}).values():
             total += 1
             if result.get("success"):
                 success += 1
+            elif result.get("pending"):
+                pending += 1
             else:
                 failed += 1
-    return {"ok": True, "total_platform_attempts": total, "success": success, "failed": failed}
+    return {"ok": True, "total_platform_attempts": total, "success": success, "failed": failed, "pending": pending}
+
