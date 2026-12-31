@@ -1823,8 +1823,8 @@
       "platforms": {
         "instagram": {
           "error": null,
-          "external_id": "6b3585b3d99b00df561aa49b",
-          "external_url": null,
+          "external_id": "6b35a50958621d5111a0b5d6",
+          "external_url": "https://www.instagram.com/reel/Dhl91uYgviQ/",
           "success": true
         },
         "tiktok": {
@@ -1841,7 +1841,7 @@
         }
       },
       "row_id": "manifest.csv:121",
-      "updated_at": "2026-12-30T22:29:22.355959+00:00",
+      "updated_at": "2026-12-31T00:44:04.4171497+00:00",
       "video_file": "videos/inbox/Interview on the Common #60.mp4"
     },
     "videos/inbox/Interview on the Common #7.mov|2026-06-08T14:00:00-04:00": {
