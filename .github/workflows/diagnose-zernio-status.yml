@@ -15,7 +15,7 @@ jobs:
           ZERNIO_API_KEY: ${{ secrets.ZERNIO_API_KEY }}
         run: |
           python3 - <<'PY'
-          import json, os, urllib.request, urllib.error
+          import json, os, re, urllib.request, urllib.error
           key = os.environ.get("ZERNIO_API_KEY")
           if not key:
               raise SystemExit("Zernio API key unavailable")
@@ -33,6 +33,10 @@ jobs:
                   print("Instagram status:", target.get("status"))
                   print("Error category:", target.get("errorCategory"))
                   print("Error source:", target.get("errorSource"))
+                  message = str(target.get("errorMessage", ""))
+                  message = message.replace(key, "[redacted]")
+                  message = re.sub(r"https?://\S+|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|[A-Za-z0-9_-]{20,}", "[redacted]", message)
+                  print("Sanitized error:", message[:300])
                   err = target.get("platformError") or {}
                   if isinstance(err, dict):
                       print("Platform error code:", err.get("code"))
